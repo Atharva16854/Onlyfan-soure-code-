@@ -1,0 +1,405 @@
+// This is your Prisma schema file
+// Learn more: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =====================
+// ENUMS
+// =====================
+
+enum UserRole {
+  FAN
+  CREATOR
+  ADMIN
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  CANCELLED
+  EXPIRED
+  TRIAL
+  PAST_DUE
+}
+
+enum PostVisibility {
+  PUBLIC
+  SUBSCRIBERS
+  TIER_SPECIFIC
+}
+
+enum MediaType {
+  IMAGE
+  VIDEO
+}
+
+enum ProcessingStatus {
+  PENDING
+  PROCESSING
+  READY
+  FAILED
+}
+
+enum PaymentType {
+  SUBSCRIPTION
+  TIP
+  PPV
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+enum PayoutStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum ReportType {
+  USER
+  POST
+  MESSAGE
+}
+
+enum ReportStatus {
+  PENDING
+  REVIEWED
+  DISMISSED
+  ACTION_TAKEN
+}
+
+// =====================
+// MODELS
+// =====================
+
+model User {
+  id              String    @id @default(uuid())
+  email           String    @unique
+  passwordHash    String    @map("password_hash")
+  role            UserRole  @default(FAN)
+  emailVerified   Boolean   @default(false) @map("email_verified")
+  ageVerified     Boolean   @default(false) @map("age_verified")
+  dateOfBirth     DateTime? @map("date_of_birth")
+  username        String?   @unique
+  displayName     String?   @map("display_name")
+  avatarUrl       String?   @map("avatar_url")
+  settings        Json      @default("{}")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  // Relations
+  creatorProfile    CreatorProfile?
+  subscriptionsAsFan Subscription[]   @relation("FanSubscriptions")
+  payments          Payment[]         @relation("UserPayments")
+  sentMessages      Message[]         @relation("SentMessages")
+  receivedMessages  Message[]         @relation("ReceivedMessages")
+  notifications     Notification[]
+  reports           Report[]          @relation("ReporterReports")
+  reportedReports   Report[]          @relation("ReportedUserReports")
+  reviewedReports   Report[]          @relation("ReviewedByReports")
+  refreshTokens     RefreshToken[]
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String   @map("user_id")
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("refresh_tokens")
+}
+
+model CreatorProfile {
+  id              String   @id @default(uuid())
+  userId          String   @unique @map("user_id")
+  bio             String?
+  bannerUrl       String?  @map("banner_url")
+  isVerified      Boolean  @default(false) @map("is_verified")
+  stripeAccountId String?  @map("stripe_account_id")
+  balance         Decimal  @default(0) @db.Decimal(10, 2)
+  totalEarnings   Decimal  @default(0) @map("total_earnings") @db.Decimal(10, 2)
+  subscriberCount Int      @default(0) @map("subscriber_count")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subscriptionTiers SubscriptionTier[]
+  subscriptions     Subscription[]     @relation("CreatorSubscriptions")
+  posts             Post[]
+  media             Media[]
+  paymentsReceived  Payment[]          @relation("CreatorPayments")
+  payouts           Payout[]
+
+  @@map("creator_profiles")
+}
+
+model SubscriptionTier {
+  id              String   @id @default(uuid())
+  creatorId       String   @map("creator_id")
+  name            String
+  description     String?
+  priceMonthly    Decimal  @map("price_monthly") @db.Decimal(10, 2)
+  isFree          Boolean  @default(false) @map("is_free")
+  trialDays       Int      @default(0) @map("trial_days")
+  discountPercent Decimal  @default(0) @map("discount_percent") @db.Decimal(5, 2)
+  benefits        Json     @default("[]")
+  isActive        Boolean  @default(true) @map("is_active")
+  stripePriceId   String?  @map("stripe_price_id")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  creator       CreatorProfile @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+  subscriptions Subscription[]
+  posts         Post[]         @relation("TierRequiredPosts")
+
+  @@map("subscription_tiers")
+}
+
+model Subscription {
+  id                   String             @id @default(uuid())
+  fanId                String             @map("fan_id")
+  creatorId            String             @map("creator_id")
+  tierId               String             @map("tier_id")
+  stripeSubscriptionId String?            @map("stripe_subscription_id")
+  status               SubscriptionStatus @default(ACTIVE)
+  currentPeriodStart   DateTime           @map("current_period_start")
+  currentPeriodEnd     DateTime           @map("current_period_end")
+  autoRenew            Boolean            @default(true) @map("auto_renew")
+  cancelledAt          DateTime?          @map("cancelled_at")
+  createdAt            DateTime           @default(now()) @map("created_at")
+  updatedAt            DateTime           @updatedAt @map("updated_at")
+
+  // Relations
+  fan     User             @relation("FanSubscriptions", fields: [fanId], references: [id], onDelete: Cascade)
+  creator CreatorProfile   @relation("CreatorSubscriptions", fields: [creatorId], references: [id], onDelete: Cascade)
+  tier    SubscriptionTier @relation(fields: [tierId], references: [id])
+
+  @@unique([fanId, creatorId])
+  @@map("subscriptions")
+}
+
+model Post {
+  id             String         @id @default(uuid())
+  creatorId      String         @map("creator_id")
+  content        String?
+  visibility     PostVisibility @default(SUBSCRIBERS)
+  requiredTierId String?        @map("required_tier_id")
+  ppvPrice       Decimal?       @map("ppv_price") @db.Decimal(10, 2)
+  isPinned       Boolean        @default(false) @map("is_pinned")
+  scheduledAt    DateTime?      @map("scheduled_at")
+  publishedAt    DateTime?      @map("published_at")
+  likesCount     Int            @default(0) @map("likes_count")
+  commentsCount  Int            @default(0) @map("comments_count")
+  createdAt      DateTime       @default(now()) @map("created_at")
+  updatedAt      DateTime       @updatedAt @map("updated_at")
+
+  // Relations
+  creator      CreatorProfile    @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+  requiredTier SubscriptionTier? @relation("TierRequiredPosts", fields: [requiredTierId], references: [id])
+  media        Media[]
+  comments     Comment[]
+  likes        PostLike[]
+  unlocks      PostUnlock[]
+  reports      Report[]          @relation("ReportedPostReports")
+
+  @@index([creatorId, publishedAt(sort: Desc)])
+  @@map("posts")
+}
+
+model Media {
+  id               String           @id @default(uuid())
+  postId           String?          @map("post_id")
+  creatorId        String           @map("creator_id")
+  type             MediaType
+  storageKey       String           @map("storage_key")
+  cdnUrl           String?          @map("cdn_url")
+  thumbnailUrl     String?          @map("thumbnail_url")
+  durationSeconds  Int?             @map("duration_seconds")
+  width            Int?
+  height           Int?
+  sizeBytes        Int?             @map("size_bytes")
+  metadata         Json             @default("{}")
+  processingStatus ProcessingStatus @default(PENDING) @map("processing_status")
+  createdAt        DateTime         @default(now()) @map("created_at")
+
+  // Relations
+  post    Post?          @relation(fields: [postId], references: [id], onDelete: Cascade)
+  creator CreatorProfile @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+
+  @@map("media")
+}
+
+model Comment {
+  id        String   @id @default(uuid())
+  postId    String   @map("post_id")
+  userId    String   @map("user_id")
+  content   String
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@map("comments")
+}
+
+model PostLike {
+  id        String   @id @default(uuid())
+  postId    String   @map("post_id")
+  userId    String   @map("user_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // Relations
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, userId])
+  @@map("post_likes")
+}
+
+model PostUnlock {
+  id        String   @id @default(uuid())
+  postId    String   @map("post_id")
+  userId    String   @map("user_id")
+  paymentId String   @map("payment_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // Relations
+  post    Post    @relation(fields: [postId], references: [id], onDelete: Cascade)
+  payment Payment @relation(fields: [paymentId], references: [id])
+
+  @@unique([postId, userId])
+  @@map("post_unlocks")
+}
+
+model Payment {
+  id              String        @id @default(uuid())
+  userId          String        @map("user_id")
+  creatorId       String        @map("creator_id")
+  stripePaymentId String?       @map("stripe_payment_id")
+  type            PaymentType
+  amount          Decimal       @db.Decimal(10, 2)
+  platformFee     Decimal       @map("platform_fee") @db.Decimal(10, 2)
+  creatorAmount   Decimal       @map("creator_amount") @db.Decimal(10, 2)
+  currency        String        @default("usd")
+  status          PaymentStatus @default(PENDING)
+  metadata        Json          @default("{}")
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
+
+  // Relations
+  user       User           @relation("UserPayments", fields: [userId], references: [id])
+  creator    CreatorProfile @relation("CreatorPayments", fields: [creatorId], references: [id])
+  postUnlock PostUnlock[]
+
+  @@index([creatorId, createdAt(sort: Desc)])
+  @@map("payments")
+}
+
+model Payout {
+  id               String       @id @default(uuid())
+  creatorId        String       @map("creator_id")
+  amount           Decimal      @db.Decimal(10, 2)
+  stripeTransferId String?      @map("stripe_transfer_id")
+  status           PayoutStatus @default(PENDING)
+  requestedAt      DateTime     @default(now()) @map("requested_at")
+  completedAt      DateTime?    @map("completed_at")
+
+  // Relations
+  creator CreatorProfile @relation(fields: [creatorId], references: [id])
+
+  @@map("payouts")
+}
+
+model Conversation {
+  id           String    @id @default(uuid())
+  participant1 String    @map("participant_1")
+  participant2 String    @map("participant_2")
+  lastMessage  String?   @map("last_message")
+  lastMessageAt DateTime? @map("last_message_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  // Relations
+  messages Message[]
+
+  @@unique([participant1, participant2])
+  @@map("conversations")
+}
+
+model Message {
+  id             String   @id @default(uuid())
+  conversationId String   @map("conversation_id")
+  senderId       String   @map("sender_id")
+  recipientId    String   @map("recipient_id")
+  content        String
+  attachments    Json     @default("[]")
+  isRead         Boolean  @default(false) @map("is_read")
+  tipAmount      Decimal? @map("tip_amount") @db.Decimal(10, 2)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  // Relations
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User         @relation("SentMessages", fields: [senderId], references: [id])
+  recipient    User         @relation("ReceivedMessages", fields: [recipientId], references: [id])
+
+  @@index([conversationId, createdAt(sort: Desc)])
+  @@map("messages")
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  type      String
+  title     String
+  body      String
+  data      Json     @default("{}")
+  isRead    Boolean  @default(false) @map("is_read")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+model Report {
+  id               String       @id @default(uuid())
+  reporterId       String       @map("reporter_id")
+  reportedUserId   String?      @map("reported_user_id")
+  reportedPostId   String?      @map("reported_post_id")
+  type             ReportType
+  reason           String
+  description      String?
+  status           ReportStatus @default(PENDING)
+  reviewedById     String?      @map("reviewed_by_id")
+  reviewNotes      String?      @map("review_notes")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+
+  // Relations
+  reporter     User  @relation("ReporterReports", fields: [reporterId], references: [id])
+  reportedUser User? @relation("ReportedUserReports", fields: [reportedUserId], references: [id])
+  reportedPost Post? @relation("ReportedPostReports", fields: [reportedPostId], references: [id])
+  reviewedBy   User? @relation("ReviewedByReports", fields: [reviewedById], references: [id])
+
+  @@map("reports")
+}
